@@ -1,0 +1,278 @@
+import numpy as np
+import pandas as pd
+import random
+import torch
+import torch.nn as nn
+from torch.utils.data import Dataset, DataLoader
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay, accuracy_score
+import matplotlib.pyplot as plt
+from sentence_transformers import SentenceTransformer
+
+CSV_PATH = "spam.csv"
+RANDOM_SEED = 42
+
+BATCH_SIZE_EMB = 128
+BATCH_SIZE_TRAIN = 128
+EPOCHS = 50000
+LR = 1e-5
+VAL_RATIO = 0.1
+TEST_RATIO = 0.1
+
+DEVICE = "cuda"
+
+
+def set_seed(seed: int = 42):
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+
+
+class EmbeddingDataset(Dataset):
+    def __init__(self, embeddings: np.ndarray, labels: np.ndarray):
+        self.embeds = torch.from_numpy(embeddings).float()
+        self.labels = torch.from_numpy(labels).long()
+
+    def __len__(self):
+        return self.embeds.shape[0]
+
+    def __getitem__(self, idx):
+        return self.embeds[idx], self.labels[idx]
+
+
+def load_datasets(csv_path: str) -> tuple[list[str], np.ndarray]:
+    df = pd.read_csv(csv_path, encoding="latin1")
+    # https://www.kaggle.com/datasets/uciml/sms-spam-collection-dataset/discussion/371255#2790980
+
+    df = df.rename(columns={"v1": "label", "v2": "text"})
+
+    df = df[["label", "text"]].dropna()
+
+    df["label_id"] = df["label"].map({"ham": 0, "spam": 1})
+
+    texts = df["text"].astype(str).tolist()
+    labels = df["label_id"].astype(int).to_numpy()
+
+    return texts, labels
+
+
+def encode_texts(
+    model: SentenceTransformer,
+    texts: list[str],
+    batch_size: int = 64,
+    device: str = "cuda",
+) -> np.ndarray:
+    # normalize_embeddings
+    emb = model.encode(
+        texts,
+        batch_size=batch_size,
+        device=device,
+        show_progress_bar=True,
+        normalize_embeddings=True,
+    )
+    return np.asarray(emb, dtype=np.float32)
+
+
+def evaluate_epoch(
+    model: nn.Module,
+    loader: DataLoader,
+    device: str = "cuda",
+    criterion: nn.Module = None,
+) -> tuple[float, float]:
+    model.eval()
+    total_loss = 0.0
+    total_correct = 0
+    total_samples = 0
+
+    with torch.no_grad():
+        for x, y in loader:
+            x = x.to(device)
+            y = y.to(device)
+            logits = model(x)
+            if criterion is not None:
+                loss = criterion(logits, y)
+                total_loss += loss.item() * x.size(0)
+            preds = logits.argmax(dim=1)
+            total_correct += (preds == y).sum().item()
+            total_samples += x.size(0)
+
+    avg_loss = total_loss / total_samples if criterion is not None else 0.0
+    avg_acc = total_correct / total_samples
+    return avg_loss, avg_acc
+
+
+def plot_curves(train_losses, val_losses, train_accs, val_accs, out_path_prefix="spam"):
+    epochs = np.arange(1, len(train_losses) + 1)
+
+    plt.figure(figsize=(10, 4))
+
+    # Loss
+    plt.subplot(1, 2, 1)
+    plt.plot(epochs, train_losses, label="train loss")
+    plt.plot(epochs, val_losses, label="val loss")
+    plt.xlabel("epoch")
+    plt.ylabel("loss")
+    plt.title("loss over epochs")
+    plt.legend()
+    plt.grid(True)
+
+    # Accuracy
+    plt.subplot(1, 2, 2)
+    plt.plot(epochs, train_accs, label="train acc")
+    plt.plot(epochs, val_accs, label="val acc")
+    plt.xlabel("epoch")
+    plt.ylabel("accuracy")
+    plt.title("accuracy over epochs")
+    plt.legend()
+    plt.grid(True)
+
+    plt.tight_layout()
+    plt.savefig(f"{out_path_prefix}_loss_acc.png", dpi=200)
+    plt.close()
+
+
+def plot_confusion(y_true, y_pred, out_path_prefix="spam"):
+    cm = confusion_matrix(y_true, y_pred)
+    disp = ConfusionMatrixDisplay(confusion_matrix=cm, display_labels=["ham", "spam"])
+
+    plt.figure(figsize=(4, 4))
+    disp.plot(cmap="Blues", values_format="d")
+    plt.title("Confusion Matrix (Test)")
+    plt.tight_layout()
+    plt.savefig(f"{out_path_prefix}_confusion_matrix.png", dpi=200)
+    plt.close()
+
+
+def train():
+    set_seed(RANDOM_SEED)
+    texts, labels = load_datasets(CSV_PATH)
+
+    print(f"labels: {len(labels)}")
+    print(f"> spam: {labels.sum()}, ham: {len(labels) - labels.sum()}")
+
+    # keep class distribution: stratify=labels
+    text_train_full, text_test, label_train_full, label_test = train_test_split(
+        texts,
+        labels,
+        test_size=TEST_RATIO,
+        random_state=RANDOM_SEED,
+        stratify=labels,
+    )
+
+    text_train, text_val, label_train, label_val = train_test_split(
+        text_train_full,
+        label_train_full,
+        test_size=VAL_RATIO / (1.0 - TEST_RATIO),
+        random_state=RANDOM_SEED,
+        stratify=label_train_full,
+    )
+
+    print(f"train: {len(text_train)}, val: {len(text_val)}, test: {len(text_test)}")
+
+    emb_model = SentenceTransformer(
+        "Qwen/Qwen3-Embedding-8B",
+        model_kwargs={"torch_dtype": torch.float16},
+        tokenizer_kwargs={"padding_side": "left"},
+        trust_remote_code=True,
+    )
+
+    print("embedding train")
+    train_emb = encode_texts(
+        emb_model, text_train, batch_size=BATCH_SIZE_EMB, device=DEVICE
+    )
+
+    print("embedding val")
+    val_emb = encode_texts(
+        emb_model, text_val, batch_size=BATCH_SIZE_EMB, device=DEVICE
+    )
+
+    print("embedding test")
+    test_emb = encode_texts(
+        emb_model, text_test, batch_size=BATCH_SIZE_EMB, device=DEVICE
+    )
+
+    emb_dim = train_emb.shape[1]
+    print("finish embedding with dim", emb_dim)
+
+    train_ds = EmbeddingDataset(train_emb, label_train)
+    val_ds = EmbeddingDataset(val_emb, label_val)
+    test_ds = EmbeddingDataset(test_emb, label_test)
+
+    train_loader = DataLoader(train_ds, batch_size=BATCH_SIZE_TRAIN, shuffle=True)
+    val_loader = DataLoader(val_ds, batch_size=BATCH_SIZE_TRAIN, shuffle=False)
+    test_loader = DataLoader(test_ds, batch_size=BATCH_SIZE_TRAIN, shuffle=False)
+
+    model = nn.Linear(emb_dim, 2).to(DEVICE)
+    criterion = nn.CrossEntropyLoss()
+    optimizer = torch.optim.AdamW(model.parameters(), lr=LR)
+
+    train_losses, val_losses = [], []
+    train_accs, val_accs = [], []
+
+    for epoch in range(1, EPOCHS + 1):
+        model.train()
+        total_loss = 0.0
+        total_correct = 0
+        total_samples = 0
+
+        for x, y in train_loader:
+            x = x.to(DEVICE)
+            y = y.to(DEVICE)
+
+            optimizer.zero_grad()
+            logits = model(x)
+            loss = criterion(logits, y)
+            loss.backward()
+            optimizer.step()
+
+            total_loss += loss.item() * x.size(0)
+            preds = logits.argmax(dim=1)
+            total_correct += (preds == y).sum().item()
+            total_samples += x.size(0)
+
+        train_loss = total_loss / total_samples
+        train_acc = total_correct / total_samples
+
+        val_loss, val_acc = evaluate_epoch(model, val_loader, DEVICE, criterion)
+
+        train_losses.append(train_loss)
+        val_losses.append(val_loss)
+        train_accs.append(train_acc)
+        val_accs.append(val_acc)
+
+        print(
+            f"[epoch {epoch:02d}] "
+            f"train loss={train_loss:.4f}, acc={train_acc:.4f} | "
+            f"val loss={val_loss:.4f}, acc={val_acc:.4f}"
+        )
+
+    plot_curves(
+        train_losses, val_losses, train_accs, val_accs, out_path_prefix="sms_spam"
+    )
+
+    model.eval()
+    all_preds = []
+    all_labels = []
+
+    with torch.no_grad():
+        for x, y in test_loader:
+            x = x.to(DEVICE)
+            logits = model(x)
+            preds = logits.argmax(dim=1).cpu().numpy()
+            all_preds.append(preds)
+            all_labels.append(y.numpy())
+
+    all_preds = np.concatenate(all_preds)
+    all_labels = np.concatenate(all_labels)
+
+    test_acc = accuracy_score(all_labels, all_preds)
+    print(f"test accuracy: {test_acc * 100:.4f}%")
+
+    plot_confusion(all_labels, all_preds, out_path_prefix="sms_spam")
+
+    torch.save(model.state_dict(), "sms_spam_linear.pt")
+
+
+if __name__ == "__main__":
+    train()
