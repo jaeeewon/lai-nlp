@@ -9,7 +9,6 @@ from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay, accuracy_s
 import matplotlib.pyplot as plt
 from sentence_transformers import SentenceTransformer
 
-CSV_PATH = "spam.csv"
 RANDOM_SEED = 42
 
 BATCH_SIZE_EMB = 128
@@ -41,15 +40,19 @@ class EmbeddingDataset(Dataset):
         return self.embeds[idx], self.labels[idx]
 
 
-def load_datasets(csv_path: str) -> tuple[list[str], np.ndarray]:
-    df = pd.read_csv(csv_path, encoding="latin1")
+def load_datasets(
+    csv_path: str, text_col: str, label_col: str, label_map: dict, encoding: str
+) -> tuple[list[str], np.ndarray]:
+    df = pd.read_csv(csv_path, encoding=encoding)
     # https://www.kaggle.com/datasets/uciml/sms-spam-collection-dataset/discussion/371255#2790980
 
-    df = df.rename(columns={"v1": "label", "v2": "text"})
-
+    df = df.rename(columns={label_col: "label", text_col: "text"})
     df = df[["label", "text"]].dropna()
 
-    df["label_id"] = df["label"].map({"ham": 0, "spam": 1})
+    df["label_id"] = df["label"].map(label_map)
+
+    sum_null = df["label_id"].isnull().sum()
+    assert sum_null == 0, f"failed to map {sum_null} labels using {label_map}"
 
     texts = df["text"].astype(str).tolist()
     labels = df["label_id"].astype(int).to_numpy()
@@ -102,7 +105,7 @@ def evaluate_epoch(
     return avg_loss, avg_acc
 
 
-def plot_curves(train_losses, val_losses, train_accs, val_accs, out_path_prefix="spam"):
+def plot_curves(train_losses, val_losses, train_accs, val_accs, out_path_prefix="output"):
     epochs = np.arange(1, len(train_losses) + 1)
 
     plt.figure(figsize=(10, 4))
@@ -132,9 +135,9 @@ def plot_curves(train_losses, val_losses, train_accs, val_accs, out_path_prefix=
     plt.close()
 
 
-def plot_confusion(y_true, y_pred, out_path_prefix="spam"):
+def plot_confusion(y_true, y_pred, class_names, out_path_prefix="output"):
     cm = confusion_matrix(y_true, y_pred)
-    disp = ConfusionMatrixDisplay(confusion_matrix=cm, display_labels=["ham", "spam"])
+    disp = ConfusionMatrixDisplay(confusion_matrix=cm, display_labels=class_names)
 
     plt.figure(figsize=(4, 4))
     disp.plot(cmap="Blues", values_format="d")
@@ -144,12 +147,20 @@ def plot_confusion(y_true, y_pred, out_path_prefix="spam"):
     plt.close()
 
 
-def train():
+def train(config: dict):
     set_seed(RANDOM_SEED)
-    texts, labels = load_datasets(CSV_PATH)
+    texts, labels = load_datasets(
+        config["csv_path"],
+        config["text_col"],
+        config["label_col"],
+        config["label_map"],
+        config["encoding"],
+    )
 
     print(f"labels: {len(labels)}")
-    print(f"> spam: {labels.sum()}, ham: {len(labels) - labels.sum()}")
+    unique, counts = np.unique(labels, return_counts=True)
+    dist = ", ".join(f"{config['class_names'][u]}: {c}" for u, c in zip(unique, counts))
+    print(f"> {dist}")
 
     # keep class distribution: stratify=labels
     text_train_full, text_test, label_train_full, label_test = train_test_split(
@@ -178,19 +189,13 @@ def train():
     )
 
     print("embedding train")
-    train_emb = encode_texts(
-        emb_model, text_train, batch_size=BATCH_SIZE_EMB, device=DEVICE
-    )
+    train_emb = encode_texts(emb_model, text_train, batch_size=BATCH_SIZE_EMB, device=DEVICE)
 
     print("embedding val")
-    val_emb = encode_texts(
-        emb_model, text_val, batch_size=BATCH_SIZE_EMB, device=DEVICE
-    )
+    val_emb = encode_texts(emb_model, text_val, batch_size=BATCH_SIZE_EMB, device=DEVICE)
 
     print("embedding test")
-    test_emb = encode_texts(
-        emb_model, text_test, batch_size=BATCH_SIZE_EMB, device=DEVICE
-    )
+    test_emb = encode_texts(emb_model, text_test, batch_size=BATCH_SIZE_EMB, device=DEVICE)
 
     emb_dim = train_emb.shape[1]
     print("finish embedding with dim", emb_dim)
@@ -248,7 +253,11 @@ def train():
         )
 
     plot_curves(
-        train_losses, val_losses, train_accs, val_accs, out_path_prefix="sms_spam"
+        train_losses,
+        val_losses,
+        train_accs,
+        val_accs,
+        out_path_prefix=config["out_prefix"],
     )
 
     model.eval()
@@ -269,10 +278,24 @@ def train():
     test_acc = accuracy_score(all_labels, all_preds)
     print(f"test accuracy: {test_acc * 100:.4f}%")
 
-    plot_confusion(all_labels, all_preds, out_path_prefix="sms_spam")
+    plot_confusion(
+        all_labels,
+        all_preds,
+        class_names=config["class_names"],
+        out_path_prefix=config["out_prefix"],
+    )
 
-    torch.save(model.state_dict(), "sms_spam_linear.pt")
+    torch.save(model.state_dict(), f"{config['out_prefix']}_linear.pt")
 
 
 if __name__ == "__main__":
-    train()
+    spam_config = {
+        "csv_path": "spam.csv",
+        "text_col": "v2",
+        "label_col": "v1",
+        "label_map": {"ham": 0, "spam": 1},
+        "class_names": ["ham", "spam"],
+        "out_prefix": "sms_spam",
+        "encoding": "latin1",
+    }
+    train(spam_config)
