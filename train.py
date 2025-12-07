@@ -11,9 +11,9 @@ from sentence_transformers import SentenceTransformer
 
 RANDOM_SEED = 42
 
-BATCH_SIZE_EMB = 128
+BATCH_SIZE_EMB = 1
 BATCH_SIZE_TRAIN = 128
-EPOCHS = 50000
+EPOCHS = 5000
 LR = 1e-5
 VAL_RATIO = 0.1
 TEST_RATIO = 0.1
@@ -62,6 +62,7 @@ def load_datasets(
 
 def encode_texts(
     model: SentenceTransformer,
+    pool,
     texts: list[str],
     batch_size: int = 64,
     device: str = "cuda",
@@ -69,6 +70,7 @@ def encode_texts(
     # normalize_embeddings
     emb = model.encode(
         texts,
+        pool=pool,
         batch_size=batch_size,
         device=device,
         show_progress_bar=True,
@@ -161,6 +163,7 @@ def train(config: dict):
     unique, counts = np.unique(labels, return_counts=True)
     dist = ", ".join(f"{config['class_names'][u]}: {c}" for u, c in zip(unique, counts))
     print(f"> {dist}")
+    print(f"avg text length: {np.mean([len(t) for t in texts]):.2f}")
 
     # keep class distribution: stratify=labels
     text_train_full, text_test, label_train_full, label_test = train_test_split(
@@ -188,17 +191,26 @@ def train(config: dict):
         trust_remote_code=True,
     )
 
-    print("embedding train")
-    train_emb = encode_texts(emb_model, text_train, batch_size=BATCH_SIZE_EMB, device=DEVICE)
+    pool = emb_model.start_multi_process_pool()
 
-    print("embedding val")
-    val_emb = encode_texts(emb_model, text_val, batch_size=BATCH_SIZE_EMB, device=DEVICE)
+    try:
+        print("embedding train")
+        train_emb = encode_texts(emb_model, pool, text_train, batch_size=BATCH_SIZE_EMB, device=DEVICE)
 
-    print("embedding test")
-    test_emb = encode_texts(emb_model, text_test, batch_size=BATCH_SIZE_EMB, device=DEVICE)
+        print("embedding val")
+        val_emb = encode_texts(emb_model, pool, text_val, batch_size=BATCH_SIZE_EMB, device=DEVICE)
 
-    emb_dim = train_emb.shape[1]
-    print("finish embedding with dim", emb_dim)
+        print("embedding test")
+        test_emb = encode_texts(emb_model, pool, text_test, batch_size=BATCH_SIZE_EMB, device=DEVICE)
+
+        emb_dim = train_emb.shape[1]
+        print("finish embedding with dim", emb_dim)
+    except Exception as e:
+        emb_model.stop_multi_process_pool(pool)
+        print("failed to embed texts:", e)
+        exit(1)
+    finally:
+        emb_model.stop_multi_process_pool(pool)
 
     train_ds = EmbeddingDataset(train_emb, label_train)
     val_ds = EmbeddingDataset(val_emb, label_val)
@@ -208,7 +220,13 @@ def train(config: dict):
     val_loader = DataLoader(val_ds, batch_size=BATCH_SIZE_TRAIN, shuffle=False)
     test_loader = DataLoader(test_ds, batch_size=BATCH_SIZE_TRAIN, shuffle=False)
 
-    model = nn.Linear(emb_dim, 2).to(DEVICE)
+    model = nn.Linear(emb_dim, 2)
+
+    if torch.cuda.device_count() > 1:
+        print(f"using {torch.cuda.device_count()} GPUs")
+        model = nn.DataParallel(model)
+
+    model = model.to(DEVICE)
     criterion = nn.CrossEntropyLoss()
     optimizer = torch.optim.AdamW(model.parameters(), lr=LR)
 
@@ -285,7 +303,8 @@ def train(config: dict):
         out_path_prefix=config["out_prefix"],
     )
 
-    torch.save(model.state_dict(), f"{config['out_prefix']}_linear.pt")
+    model_to_save = model.module if isinstance(model, nn.DataParallel) else model
+    torch.save(model_to_save.state_dict(), f"{config['out_prefix']}_linear.pt")
 
 
 if __name__ == "__main__":
@@ -298,4 +317,13 @@ if __name__ == "__main__":
         "out_prefix": "sms_spam",
         "encoding": "latin1",
     }
-    train(spam_config)
+    sentiment_config = {
+        "csv_path": "imdb.csv",
+        "text_col": "review",
+        "label_col": "sentiment",
+        "label_map": {"negative": 0, "positive": 1},
+        "class_names": ["negative", "positive"],
+        "out_prefix": "imdb_sentiment",
+        "encoding": "utf-8",
+    }
+    train(sentiment_config)
