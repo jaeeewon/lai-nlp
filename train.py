@@ -12,7 +12,9 @@ from sentence_transformers import SentenceTransformer
 
 RANDOM_SEED = 42
 
-BATCH_SIZE_TRAIN = 128 * max(1, torch.cuda.device_count())
+MULTI_GPU_TRAIN = False
+
+BATCH_SIZE_TRAIN = 4096 * (1 if not MULTI_GPU_TRAIN else torch.cuda.device_count())
 EPOCHS = 5000
 LR = 1e-5
 VAL_RATIO = 0.1
@@ -247,7 +249,7 @@ def train(config: dict):
 
     model = nn.Linear(emb_dim, 2)
 
-    if torch.cuda.device_count() > 1:
+    if MULTI_GPU_TRAIN and torch.cuda.device_count() > 1:
         print(f"using {torch.cuda.device_count()} GPUs")
         model = nn.DataParallel(model)
 
