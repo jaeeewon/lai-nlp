@@ -184,7 +184,7 @@ def train(config: dict):
 
     print(f"train: {len(text_train)}, val: {len(text_val)}, test: {len(text_test)}")
 
-    save_prefix = f"{config['out_prefix']}_{MODEL_NAME.replace('/', '_')}"
+    save_prefix = f"embeds/{config['out_prefix']}_{MODEL_NAME.replace('/', '_')}"
     train_path = f"{save_prefix}_train_emb.npy"
     val_path = f"{save_prefix}_val_emb.npy"
     test_path = f"{save_prefix}_test_emb.npy"
@@ -354,8 +354,8 @@ if __name__ == "__main__":
         "out_prefix": "imdb_sentiment",
         "encoding": "utf-8",
         "batch_size_emb": 16,
-        "batch_size_train": 16384,
-        "epochs": 5000,
+        "batch_size_train": 128,
+        "epochs": 50000,
         "lr": 1e-4,
     }
     train(sentiment_config)
