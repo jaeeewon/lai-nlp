@@ -294,6 +294,10 @@ def train(config: dict):
             f"val loss={val_loss:.4f}, acc={val_acc:.4f}"
         )
 
+        if train_loss < 1e-5 or val_acc >= 0.999:
+            print("stop training since early stopping criteria met")
+            break
+
     plot_curves(
         train_losses,
         val_losses,
