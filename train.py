@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 import random
+import os
 import torch
 import torch.nn as nn
 from torch.utils.data import Dataset, DataLoader
@@ -11,14 +12,14 @@ from sentence_transformers import SentenceTransformer
 
 RANDOM_SEED = 42
 
-BATCH_SIZE_EMB = 16
-BATCH_SIZE_TRAIN = 128
+BATCH_SIZE_TRAIN = 128 * max(1, torch.cuda.device_count())
 EPOCHS = 5000
 LR = 1e-5
 VAL_RATIO = 0.1
 TEST_RATIO = 0.1
 
 DEVICE = "cuda"
+MODEL_NAME = "Qwen/Qwen3-Embedding-8B"
 
 
 def set_seed(seed: int = 42):
@@ -184,39 +185,57 @@ def train(config: dict):
 
     print(f"train: {len(text_train)}, val: {len(text_val)}, test: {len(text_test)}")
 
-    emb_model = SentenceTransformer(
-        "Qwen/Qwen3-Embedding-8B",
-        model_kwargs={"torch_dtype": torch.float16},
-        tokenizer_kwargs={"padding_side": "left"},
-        trust_remote_code=True,
-        device="cpu",
-    )
+    save_prefix = f"{config['out_prefix']}_{MODEL_NAME.replace('/', '_')}"
+    train_path = f"{save_prefix}_train_emb.npy"
+    val_path = f"{save_prefix}_val_emb.npy"
+    test_path = f"{save_prefix}_test_emb.npy"
 
-    devices = [f"cuda:{i}" for i in range(torch.cuda.device_count())]
-
-    pool = emb_model.start_multi_process_pool(target_devices=devices)
-
-    try:
-        print("embedding train")
-        train_emb = encode_texts(emb_model, pool, text_train, batch_size=BATCH_SIZE_EMB, device=DEVICE)
-
-        print("embedding val")
-        val_emb = encode_texts(emb_model, pool, text_val, batch_size=BATCH_SIZE_EMB, device=DEVICE)
-
-        print("embedding test")
-        test_emb = encode_texts(emb_model, pool, text_test, batch_size=BATCH_SIZE_EMB, device=DEVICE)
-
+    if os.path.exists(train_path) and os.path.exists(val_path) and os.path.exists(test_path):
+        train_emb = np.load(train_path)
+        val_emb = np.load(val_path)
+        test_emb = np.load(test_path)
         emb_dim = train_emb.shape[1]
-        print("finish embedding with dim", emb_dim)
-    except Exception as e:
-        emb_model.stop_multi_process_pool(pool)
-        print("failed to embed texts:", e)
-        exit(1)
-    finally:
-        emb_model.stop_multi_process_pool(pool)
+        print("loaded cached embeddings with dim", emb_dim)
+    else:
+        print("cache embeddings not found")
 
-    del emb_model
-    torch.cuda.empty_cache()
+        emb_model = SentenceTransformer(
+            MODEL_NAME,
+            model_kwargs={"torch_dtype": torch.float16},
+            tokenizer_kwargs={"padding_side": "left"},
+            trust_remote_code=True,
+            device="cpu",
+        )
+
+        devices = [f"cuda:{i}" for i in range(torch.cuda.device_count())]
+
+        pool = emb_model.start_multi_process_pool(target_devices=devices)
+
+        try:
+            print("embedding train")
+            train_emb = encode_texts(emb_model, pool, text_train, batch_size=config["batch_size_emb"], device=DEVICE)
+
+            print("embedding val")
+            val_emb = encode_texts(emb_model, pool, text_val, batch_size=config["batch_size_emb"], device=DEVICE)
+
+            print("embedding test")
+            test_emb = encode_texts(emb_model, pool, text_test, batch_size=config["batch_size_emb"], device=DEVICE)
+
+            np.save(train_path, train_emb)
+            np.save(val_path, val_emb)
+            np.save(test_path, test_emb)
+
+            emb_dim = train_emb.shape[1]
+            print("finish embedding with dim", emb_dim)
+        except Exception as e:
+            emb_model.stop_multi_process_pool(pool)
+            print("failed to embed texts:", e)
+            exit(1)
+        finally:
+            emb_model.stop_multi_process_pool(pool)
+
+        del emb_model
+        torch.cuda.empty_cache()
 
     train_ds = EmbeddingDataset(train_emb, label_train)
     val_ds = EmbeddingDataset(val_emb, label_val)
@@ -322,6 +341,7 @@ if __name__ == "__main__":
         "class_names": ["ham", "spam"],
         "out_prefix": "sms_spam",
         "encoding": "latin1",
+        "batch_size_emb": 128,
     }
     sentiment_config = {
         "csv_path": "imdb.csv",
@@ -331,5 +351,6 @@ if __name__ == "__main__":
         "class_names": ["negative", "positive"],
         "out_prefix": "imdb_sentiment",
         "encoding": "utf-8",
+        "batch_size_emb": 16,
     }
     train(sentiment_config)
