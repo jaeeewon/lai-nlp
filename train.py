@@ -244,7 +244,7 @@ def train(config: dict):
     val_loader = DataLoader(val_ds, batch_size=config["batch_size_train"], shuffle=False)
     test_loader = DataLoader(test_ds, batch_size=config["batch_size_train"], shuffle=False)
 
-    model = nn.Linear(emb_dim, 2)
+    model = config["model"]
 
     if MULTI_GPU_TRAIN and torch.cuda.device_count() > 1:
         print(f"using {torch.cuda.device_count()} GPUs")
@@ -344,6 +344,7 @@ if __name__ == "__main__":
         "batch_size_train": 128,
         "epochs": 50000,
         "lr": 1e-5,
+        "model": nn.Linear(4096, 2),
     }
     sentiment_config = {
         "csv_path": "imdb.csv",
@@ -356,6 +357,7 @@ if __name__ == "__main__":
         "batch_size_emb": 16,
         "batch_size_train": 128,
         "epochs": 50000,
-        "lr": 1e-4,
+        "lr": 1e-5,
+        "model": nn.Linear(4096, 2),
     }
     train(sentiment_config)
