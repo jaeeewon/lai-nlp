@@ -11,7 +11,7 @@ from sentence_transformers import SentenceTransformer
 
 RANDOM_SEED = 42
 
-BATCH_SIZE_EMB = 1
+BATCH_SIZE_EMB = 16
 BATCH_SIZE_TRAIN = 128
 EPOCHS = 5000
 LR = 1e-5
@@ -189,9 +189,12 @@ def train(config: dict):
         model_kwargs={"torch_dtype": torch.float16},
         tokenizer_kwargs={"padding_side": "left"},
         trust_remote_code=True,
+        device="cpu",
     )
 
-    pool = emb_model.start_multi_process_pool()
+    devices = [f"cuda:{i}" for i in range(torch.cuda.device_count())]
+
+    pool = emb_model.start_multi_process_pool(target_devices=devices)
 
     try:
         print("embedding train")
@@ -211,6 +214,9 @@ def train(config: dict):
         exit(1)
     finally:
         emb_model.stop_multi_process_pool(pool)
+
+    del emb_model
+    torch.cuda.empty_cache()
 
     train_ds = EmbeddingDataset(train_emb, label_train)
     val_ds = EmbeddingDataset(val_emb, label_val)
