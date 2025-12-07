@@ -14,9 +14,6 @@ RANDOM_SEED = 42
 
 MULTI_GPU_TRAIN = False
 
-BATCH_SIZE_TRAIN = 4096 * (1 if not MULTI_GPU_TRAIN else torch.cuda.device_count())
-EPOCHS = 5000
-LR = 1e-5
 VAL_RATIO = 0.1
 TEST_RATIO = 0.1
 
@@ -243,9 +240,9 @@ def train(config: dict):
     val_ds = EmbeddingDataset(val_emb, label_val)
     test_ds = EmbeddingDataset(test_emb, label_test)
 
-    train_loader = DataLoader(train_ds, batch_size=BATCH_SIZE_TRAIN, shuffle=True)
-    val_loader = DataLoader(val_ds, batch_size=BATCH_SIZE_TRAIN, shuffle=False)
-    test_loader = DataLoader(test_ds, batch_size=BATCH_SIZE_TRAIN, shuffle=False)
+    train_loader = DataLoader(train_ds, batch_size=config["batch_size_train"], shuffle=True)
+    val_loader = DataLoader(val_ds, batch_size=config["batch_size_train"], shuffle=False)
+    test_loader = DataLoader(test_ds, batch_size=config["batch_size_train"], shuffle=False)
 
     model = nn.Linear(emb_dim, 2)
 
@@ -255,12 +252,12 @@ def train(config: dict):
 
     model = model.to(DEVICE)
     criterion = nn.CrossEntropyLoss()
-    optimizer = torch.optim.AdamW(model.parameters(), lr=LR)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=config["lr"])
 
     train_losses, val_losses = [], []
     train_accs, val_accs = [], []
 
-    for epoch in range(1, EPOCHS + 1):
+    for epoch in range(1, config["epochs"] + 1):
         model.train()
         total_loss = 0.0
         total_correct = 0
@@ -344,6 +341,9 @@ if __name__ == "__main__":
         "out_prefix": "sms_spam",
         "encoding": "latin1",
         "batch_size_emb": 128,
+        "batch_size_train": 128,
+        "epochs": 50000,
+        "lr": 1e-5,
     }
     sentiment_config = {
         "csv_path": "imdb.csv",
@@ -354,5 +354,8 @@ if __name__ == "__main__":
         "out_prefix": "imdb_sentiment",
         "encoding": "utf-8",
         "batch_size_emb": 16,
+        "batch_size_train": 16384,
+        "epochs": 5000,
+        "lr": 1e-4,
     }
     train(sentiment_config)
