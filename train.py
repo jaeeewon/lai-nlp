@@ -2,6 +2,7 @@ import numpy as np
 import pandas as pd
 import random
 import os
+import argparse
 import torch
 import torch.nn as nn
 from torch.utils.data import Dataset, DataLoader
@@ -335,33 +336,172 @@ def train(config: dict):
     torch.save(model_to_save.state_dict(), f"{config['out_prefix']}_linear.pt")
 
 
+def evaluate(config: dict):
+    set_seed(RANDOM_SEED)
+    texts, labels = load_datasets(
+        config["eval_csv_path"],
+        config["eval_text_col"],
+        config["eval_label_col"],
+        config["label_map"],
+        config["encoding"],
+    )
+
+    save_prefix = f"embeds/{config['out_prefix']}_{MODEL_NAME.replace('/', '_')}"
+    eval_path = f"{save_prefix}_eval_emb.npy"
+
+    if os.path.exists(eval_path):
+        eval_emb = np.load(eval_path)
+    else:
+        print("cache eval embeddings not found")
+        emb_model = SentenceTransformer(
+            MODEL_NAME,
+            model_kwargs={"torch_dtype": torch.float16},
+            tokenizer_kwargs={"padding_side": "left"},
+            trust_remote_code=True,
+            device="cpu",
+        )
+
+        devices = [f"cuda:{i}" for i in range(torch.cuda.device_count())]
+
+        pool = emb_model.start_multi_process_pool(target_devices=devices)
+
+        try:
+            print("embedding eval")
+            eval_emb = encode_texts(emb_model, pool, texts, batch_size=config["batch_size_emb"], device=DEVICE)
+
+            np.save(eval_path, eval_emb)
+
+            emb_dim = eval_emb.shape[1]
+            print("finish embedding with dim", emb_dim)
+        except Exception as e:
+            emb_model.stop_multi_process_pool(pool)
+            print("failed to embed texts:", e)
+            exit(1)
+        finally:
+            emb_model.stop_multi_process_pool(pool)
+
+        del emb_model
+        torch.cuda.empty_cache()
+
+    test_ds = EmbeddingDataset(eval_emb, labels)
+    test_loader = DataLoader(test_ds, batch_size=config["batch_size_eval"], shuffle=False)
+
+    model = config["model"]
+    model_to_load = model.module if isinstance(model, nn.DataParallel) else model
+    model_to_load.load_state_dict(torch.load(f"{config['out_prefix']}_linear.pt"))
+
+    model = model.to(DEVICE)
+    model.eval()
+
+    all_preds = []
+    all_labels = []
+
+    with torch.no_grad():
+        for x, y in test_loader:
+            x = x.to(DEVICE)
+            logits = model(x)
+            preds = logits.argmax(dim=1).cpu().numpy()
+            all_preds.append(preds)
+            all_labels.append(y.numpy())
+
+    all_preds = np.concatenate(all_preds)
+    all_labels = np.concatenate(all_labels)
+
+    for i in range(len(all_labels)):
+        if all_labels[i] != all_preds[i]:
+            print(
+                f"mislabeled example {i:02d}: "
+                f"true={config['class_names'][all_labels[i]]} | "
+                f"pred={config['class_names'][all_preds[i]]} | "
+                f"text={texts[i]}"
+            )
+
+    test_acc = accuracy_score(all_labels, all_preds)
+    print(f"test accuracy: {test_acc * 100:.4f}%")
+
+    plot_confusion(
+        all_labels,
+        all_preds,
+        class_names=config["class_names"],
+        out_path_prefix=config["out_prefix"],
+    )
+
+
+class Classifier(nn.Module):
+    def __init__(self, input_dim=4096, hidden_dim=256, dropout=0.5):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(input_dim, hidden_dim),
+            nn.BatchNorm1d(hidden_dim),
+            nn.ReLU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dim, 2),
+        )
+
+    def forward(self, x):
+        return self.net(x)
+
+
+spam_config = {
+    "csv_path": "spam.csv",
+    "eval_csv_path": "spam_test.csv",
+    "text_col": "v2",
+    "label_col": "v1",
+    "eval_text_col": "messages",
+    "eval_label_col": "label",
+    "label_map": {"ham": 0, "spam": 1},
+    "class_names": ["ham", "spam"],
+    "out_prefix": "sms_spam",
+    "encoding": "latin1",
+    "batch_size_emb": 128,
+    "batch_size_train": 128,
+    "batch_size_eval": 128,
+    "epochs": 50000,
+    "lr": 1e-5,
+    "model": nn.Linear(4096, 2),
+}
+sentiment_config = {
+    "csv_path": "imdb.csv",
+    "eval_csv_path": "imdb_test.csv",
+    "text_col": "review",
+    "label_col": "sentiment",
+    "eval_text_col": "review",
+    "eval_label_col": "label",
+    "label_map": {"negative": 0, "positive": 1},
+    "class_names": ["negative", "positive"],
+    "out_prefix": "imdb_sentiment",
+    "encoding": "utf-8",
+    "batch_size_emb": 16,
+    "batch_size_train": 128,
+    "batch_size_eval": 128,
+    "epochs": 50000,
+    "lr": 1e-5,
+    "model": Classifier(),  #  nn.Linear(4096, 2),
+}
+
+
 if __name__ == "__main__":
-    spam_config = {
-        "csv_path": "spam.csv",
-        "text_col": "v2",
-        "label_col": "v1",
-        "label_map": {"ham": 0, "spam": 1},
-        "class_names": ["ham", "spam"],
-        "out_prefix": "sms_spam",
-        "encoding": "latin1",
-        "batch_size_emb": 128,
-        "batch_size_train": 128,
-        "epochs": 50000,
-        "lr": 1e-5,
-        "model": nn.Linear(4096, 2),
-    }
-    sentiment_config = {
-        "csv_path": "imdb.csv",
-        "text_col": "review",
-        "label_col": "sentiment",
-        "label_map": {"negative": 0, "positive": 1},
-        "class_names": ["negative", "positive"],
-        "out_prefix": "imdb_sentiment",
-        "encoding": "utf-8",
-        "batch_size_emb": 16,
-        "batch_size_train": 128,
-        "epochs": 50000,
-        "lr": 1e-5,
-        "model": nn.Linear(4096, 2),
-    }
-    train(sentiment_config)
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--dataset",
+        choices=["spam", "sentiment"],
+        required=True,
+        help="target dataset",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=["train", "eval"],
+        required=True,
+        help="mode",
+    )
+    args = parser.parse_args()
+
+    if args.dataset == "spam":
+        config = spam_config
+    else:
+        config = sentiment_config
+
+    if args.mode == "train":
+        train(config)
+    else:
+        evaluate(config)
