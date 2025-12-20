@@ -278,6 +278,7 @@ def train(config: dict):
     train_loader = DataLoader(train_ds, batch_size=config["batch_size_train"], shuffle=True)
     val_loader = DataLoader(val_ds, batch_size=config["batch_size_train"], shuffle=False)
     test_loader = DataLoader(test_ds, batch_size=config["batch_size_train"], shuffle=False)
+    eval_loader = get_eval_loader(config)
 
     model = config["model"]
 
@@ -320,6 +321,7 @@ def train(config: dict):
         train_acc = total_correct / total_samples
 
         val_loss, val_acc = evaluate_epoch(model, val_loader, DEVICE, criterion)
+        _, eval_acc = evaluate_epoch(model, eval_loader, DEVICE)
 
         train_losses.append(train_loss)
         val_losses.append(val_loss)
@@ -329,7 +331,8 @@ def train(config: dict):
         print(
             f"[epoch {epoch:02d}] "
             f"train loss={train_loss:.4f}, acc={train_acc:.4f} | "
-            f"val loss={val_loss:.4f}, acc={val_acc:.4f}"
+            f"val loss={val_loss:.4f}, acc={val_acc:.4f} | "
+            f"eval acc={eval_acc:.4f}"
         )
 
         if train_loss < 1e-5 or val_acc >= 0.999:
@@ -387,8 +390,7 @@ def train(config: dict):
     torch.save(model_to_save.state_dict(), f"{config['out_prefix']}_linear.pt")
 
 
-def evaluate(config: dict):
-    set_seed(RANDOM_SEED)
+def get_eval_loader(config: dict):
     texts, labels = load_datasets(
         config["eval_csv_path"],
         config["eval_text_col"],
@@ -436,6 +438,13 @@ def evaluate(config: dict):
 
     test_ds = EmbeddingDataset(texts, eval_emb, labels)
     test_loader = DataLoader(test_ds, batch_size=config["batch_size_eval"], shuffle=False)
+    return test_loader
+
+
+def evaluate(config: dict):
+    set_seed(RANDOM_SEED)
+
+    test_loader = get_eval_loader(config)
 
     model = config["model"]
     model_to_load = model.module if isinstance(model, nn.DataParallel) else model
