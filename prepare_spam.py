@@ -1,10 +1,10 @@
 from datasets import load_dataset, concatenate_datasets
 import pandas as pd
 
-ds = load_dataset("FredZhang7/all-scam-spam")
-ds = ds.rename_columns({"is_spam": "v1", "text": "v2"})
-ds = ds.map(lambda x: {"v1": "spam" if x["v1"] == 1 else "ham"})
-print("before filtering:", len(ds["train"])) #  + len(ds["validation"]) + len(ds["test"]))
+ds = load_dataset("Deysi/spam-detection-dataset")
+ds = ds.rename_columns({"label": "v1", "text": "v2"})
+ds = ds.map(lambda x: {"v1": "spam" if x["v1"] == "spam" else "ham"})
+print("before filtering:", len(ds["train"]) + len(ds["test"]))
 ds = ds.filter(lambda x: len(x["v2"]) < 1000)
 
 # skip_list = [
@@ -13,14 +13,14 @@ ds = ds.filter(lambda x: len(x["v2"]) < 1000)
 # ]
 
 ds = ds.filter(lambda x: not x["v2"].startswith("import"))
-print("after filtering:", len(ds["train"])) # + len(ds["validation"]) + len(ds["test"]))
-# ds = concatenate_datasets([ds["train"], ds["validation"], ds["test"]])
-ds = ds["train"]
+print("after filtering:", len(ds["train"]) + len(ds["test"]))
+ds = concatenate_datasets([ds["train"], ds["test"]])
+# ds = ds["train"]
 
 
-ds.to_csv("merged_spam_2.csv", index=False)
+ds.to_csv("merged_spam_3.csv", index=False)
 
-df = pd.read_csv("merged_spam_2.csv")
+df = pd.read_csv("merged_spam_3.csv")
 print(df)
 
 # The dataset is composed of messages labeled by ham or spam, merged from three data sources:
