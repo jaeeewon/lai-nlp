@@ -19,7 +19,6 @@ VAL_RATIO = 0.1
 TEST_RATIO = 0.1
 
 DEVICE = "cuda"
-MODEL_NAME = "Qwen/Qwen3-Embedding-8B"
 
 MAX_MISLABELED_TO_PRINT = 1
 
@@ -203,7 +202,7 @@ def train(config: dict):
 
     print(f"train: {len(text_train)}, val: {len(text_val)}, test: {len(text_test)}")
 
-    save_prefix = f"embeds/{config['out_prefix']}_{MODEL_NAME.replace('/', '_')}"
+    save_prefix = f"embeds/{config['out_prefix']}_{config['model_name'].replace('/', '_')}"
     train_path = f"{save_prefix}_train_emb.npy"
     val_path = f"{save_prefix}_val_emb.npy"
     test_path = f"{save_prefix}_test_emb.npy"
@@ -218,7 +217,7 @@ def train(config: dict):
         print("cache embeddings not found")
 
         emb_model = SentenceTransformer(
-            MODEL_NAME,
+            config["model_name"],
             model_kwargs={"torch_dtype": torch.float16},
             tokenizer_kwargs={"padding_side": "left"},
             trust_remote_code=True,
@@ -417,7 +416,7 @@ def get_eval_loader(config: dict):
         config["encoding"],
     )
 
-    save_prefix = f"embeds/{config['out_prefix']}_{MODEL_NAME.replace('/', '_')}"
+    save_prefix = f"embeds/{config['out_prefix']}_{config['model_name'].replace('/', '_')}"
     eval_path = f"{save_prefix}_eval_emb.npy"
 
     if os.path.exists(eval_path):
@@ -425,7 +424,7 @@ def get_eval_loader(config: dict):
     else:
         print("cache eval embeddings not found")
         emb_model = SentenceTransformer(
-            MODEL_NAME,
+            config["model_name"],
             model_kwargs={"torch_dtype": torch.float16},
             tokenizer_kwargs={"padding_side": "left"},
             trust_remote_code=True,
@@ -547,6 +546,7 @@ spam_config = {
     "epochs": 500,
     "lr": 1e-5,
     "model": nn.Linear(4096, 2),
+    "model_name": "Qwen/Qwen3-Embedding-8B",
     "format": lambda x: x,  # no formatting
 }
 sentiment_config = {
@@ -566,6 +566,7 @@ sentiment_config = {
     "epochs": 50000,
     "lr": 1e-5,
     "model": Classifier(),  #  nn.Linear(4096, 2),
+    "model_name": "Qwen/Qwen3-Embedding-8B",
     "format": lambda x: x,
 }
 
