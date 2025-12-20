@@ -20,7 +20,7 @@ TEST_RATIO = 0.1
 
 DEVICE = "cuda"
 
-MAX_MISLABELED_TO_PRINT = 1
+MAX_MISLABELED_TO_PRINT = -1
 
 # torch.autograd.set_detect_anomaly(True)
 
@@ -492,7 +492,7 @@ def evaluate(config: dict):
             mislabeled_indices = torch.where(y != preds)[0].cpu().numpy()
             mislabeled += [[y[i], preds[i], t[i]] for i in mislabeled_indices]
 
-    for i, (true, pred, text) in enumerate(mislabeled[:MAX_MISLABELED_TO_PRINT]):
+    for i, (true, pred, text) in enumerate(mislabeled):
         print(
             f"mislabeled example {i:02d}: "
             f"true={config['class_names'][true]} | "
