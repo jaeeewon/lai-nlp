@@ -96,6 +96,8 @@ def evaluate_epoch(
     total_correct = 0
     total_samples = 0
 
+    mislabeled = []  # (true, pred, text)
+
     with torch.no_grad():
         for x, y, t in loader:
             x = x.to(device)
@@ -108,14 +110,16 @@ def evaluate_epoch(
             total_correct += (preds == y).sum().item()
             total_samples += x.size(0)
 
-        mislabeled_indices = torch.where(y != preds)[0].cpu().numpy()
-        for i in mislabeled_indices[:MAX_MISLABELED_TO_PRINT]:
-            print(
-                f"mislabeled example {i:02d}: "
-                f"true={config['class_names'][y[i]]} | "
-                f"pred={config['class_names'][preds[i]]} | "
-                f"text={t[i]}"
-            )
+            mislabeled_indices = torch.where(y != preds)[0].cpu().numpy()
+            mislabeled += [[y[i], preds[i], t[i]] for i in mislabeled_indices]
+
+    for i, (true, pred, text) in enumerate(mislabeled[:MAX_MISLABELED_TO_PRINT]):
+        print(
+            f"mislabeled example {i:02d}: "
+            f"true={config['class_names'][true]} | "
+            f"pred={config['class_names'][pred]} | "
+            f"text={text}"
+        )
 
     avg_loss = total_loss / total_samples if criterion is not None else 0.0
     avg_acc = total_correct / total_samples
@@ -344,22 +348,27 @@ def train(config: dict):
     all_preds = []
     all_labels = []
 
+    mislabeled = []  # (true, pred, text)
+
     with torch.no_grad():
         for x, y, t in test_loader:
             x = x.to(DEVICE)
+            y = y.to(DEVICE)
             logits = model(x)
-            preds = logits.argmax(dim=1).cpu().numpy()
-            all_preds.append(preds)
-            all_labels.append(y.numpy())
+            preds = logits.argmax(dim=1)
+            all_preds.append(preds.cpu().numpy())
+            all_labels.append(y.cpu().numpy())
 
-        mislabeled_indices = torch.where(y != preds)[0].cpu().numpy()
-        for i in mislabeled_indices[:MAX_MISLABELED_TO_PRINT]:
-            print(
-                f"mislabeled example {i:02d}: "
-                f"true={config['class_names'][y[i]]} | "
-                f"pred={config['class_names'][preds[i]]} | "
-                f"text={t[i]}"
-            )
+            mislabeled_indices = torch.where(y != preds)[0].cpu().numpy()
+            mislabeled += [[y[i], preds[i], t[i]] for i in mislabeled_indices]
+
+    for i, (true, pred, text) in enumerate(mislabeled[:MAX_MISLABELED_TO_PRINT]):
+        print(
+            f"mislabeled example {i:02d}: "
+            f"true={config['class_names'][true]} | "
+            f"pred={config['class_names'][pred]} | "
+            f"text={text}"
+        )
 
     all_preds = np.concatenate(all_preds)
     all_labels = np.concatenate(all_labels)
@@ -437,23 +446,27 @@ def evaluate(config: dict):
 
     all_preds = []
     all_labels = []
+    mislabeled = []  # (true, pred, text)
 
     with torch.no_grad():
         for x, y, t in test_loader:
             x = x.to(DEVICE)
+            y = y.to(DEVICE)
             logits = model(x)
-            preds = logits.argmax(dim=1).cpu().numpy()
-            all_preds.append(preds)
-            all_labels.append(y.numpy())
+            preds = logits.argmax(dim=1)
+            all_preds.append(preds.cpu().numpy())
+            all_labels.append(y.cpu().numpy())
 
-        mislabeled_indices = torch.where(y != preds)[0].cpu().numpy()
-        for i in mislabeled_indices[:MAX_MISLABELED_TO_PRINT]:
-            print(
-                f"mislabeled example {i:02d}: "
-                f"true={config['class_names'][y[i]]} | "
-                f"pred={config['class_names'][preds[i]]} | "
-                f"text={t[i]}"
-            )
+            mislabeled_indices = torch.where(y != preds)[0].cpu().numpy()
+            mislabeled += [[y[i], preds[i], t[i]] for i in mislabeled_indices]
+
+    for i, (true, pred, text) in enumerate(mislabeled[:MAX_MISLABELED_TO_PRINT]):
+        print(
+            f"mislabeled example {i:02d}: "
+            f"true={config['class_names'][true]} | "
+            f"pred={config['class_names'][pred]} | "
+            f"text={text}"
+        )
 
     all_preds = np.concatenate(all_preds)
     all_labels = np.concatenate(all_labels)
