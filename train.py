@@ -231,13 +231,31 @@ def train(config: dict):
 
         try:
             print("embedding train")
-            train_emb = encode_texts(emb_model, pool, text_train, batch_size=config["batch_size_emb"], device=DEVICE)
+            train_emb = encode_texts(
+                emb_model,
+                pool,
+                [config["format"](t) for t in text_train],
+                batch_size=config["batch_size_emb"],
+                device=DEVICE,
+            )
 
             print("embedding val")
-            val_emb = encode_texts(emb_model, pool, text_val, batch_size=config["batch_size_emb"], device=DEVICE)
+            val_emb = encode_texts(
+                emb_model,
+                pool,
+                [config["format"](t) for t in text_val],
+                batch_size=config["batch_size_emb"],
+                device=DEVICE,
+            )
 
             print("embedding test")
-            test_emb = encode_texts(emb_model, pool, text_test, batch_size=config["batch_size_emb"], device=DEVICE)
+            test_emb = encode_texts(
+                emb_model,
+                pool,
+                [config["format"](t) for t in text_test],
+                batch_size=config["batch_size_emb"],
+                device=DEVICE,
+            )
 
             np.save(train_path, train_emb)
             np.save(val_path, val_emb)
@@ -420,7 +438,13 @@ def get_eval_loader(config: dict):
 
         try:
             print("embedding eval")
-            eval_emb = encode_texts(emb_model, pool, texts, batch_size=config["batch_size_emb"], device=DEVICE)
+            eval_emb = encode_texts(
+                emb_model,
+                pool,
+                [config["format"](t) for t in texts],
+                batch_size=config["batch_size_emb"],
+                device=DEVICE,
+            )
 
             np.save(eval_path, eval_emb)
 
@@ -520,9 +544,10 @@ spam_config = {
     "batch_size_emb": 32,
     "batch_size_train": 128,
     "batch_size_eval": 128,
-    "epochs": 50000,
+    "epochs": 500,
     "lr": 1e-5,
     "model": nn.Linear(4096, 2),
+    "format": lambda x: x,  # no formatting
 }
 sentiment_config = {
     "csv_path": "imdb.csv",
@@ -541,6 +566,7 @@ sentiment_config = {
     "epochs": 50000,
     "lr": 1e-5,
     "model": Classifier(),  #  nn.Linear(4096, 2),
+    "format": lambda x: x,
 }
 
 
