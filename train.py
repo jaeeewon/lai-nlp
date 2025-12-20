@@ -21,6 +21,10 @@ TEST_RATIO = 0.1
 DEVICE = "cuda"
 MODEL_NAME = "Qwen/Qwen3-Embedding-8B"
 
+MAX_MISLABELED_TO_PRINT = 1
+
+# torch.autograd.set_detect_anomaly(True)
+
 
 def set_seed(seed: int = 42):
     random.seed(seed)
@@ -30,7 +34,8 @@ def set_seed(seed: int = 42):
 
 
 class EmbeddingDataset(Dataset):
-    def __init__(self, embeddings: np.ndarray, labels: np.ndarray):
+    def __init__(self, texts: list[str], embeddings: np.ndarray, labels: np.ndarray):
+        self.texts = texts
         self.embeds = torch.from_numpy(embeddings).float()
         self.labels = torch.from_numpy(labels).long()
 
@@ -38,7 +43,7 @@ class EmbeddingDataset(Dataset):
         return self.embeds.shape[0]
 
     def __getitem__(self, idx):
-        return self.embeds[idx], self.labels[idx]
+        return self.embeds[idx], self.labels[idx], self.texts[idx]
 
 
 def load_datasets(
@@ -92,7 +97,7 @@ def evaluate_epoch(
     total_samples = 0
 
     with torch.no_grad():
-        for x, y in loader:
+        for x, y, t in loader:
             x = x.to(device)
             y = y.to(device)
             logits = model(x)
@@ -102,6 +107,15 @@ def evaluate_epoch(
             preds = logits.argmax(dim=1)
             total_correct += (preds == y).sum().item()
             total_samples += x.size(0)
+
+        mislabeled_indices = torch.where(y != preds)[0].cpu().numpy()
+        for i in mislabeled_indices[:MAX_MISLABELED_TO_PRINT]:
+            print(
+                f"mislabeled example {i:02d}: "
+                f"true={config['class_names'][y[i]]} | "
+                f"pred={config['class_names'][preds[i]]} | "
+                f"text={t[i]}"
+            )
 
     avg_loss = total_loss / total_samples if criterion is not None else 0.0
     avg_acc = total_correct / total_samples
@@ -237,9 +251,25 @@ def train(config: dict):
         del emb_model
         torch.cuda.empty_cache()
 
-    train_ds = EmbeddingDataset(train_emb, label_train)
-    val_ds = EmbeddingDataset(val_emb, label_val)
-    test_ds = EmbeddingDataset(test_emb, label_test)
+    if np.isnan(train_emb).any() or np.isnan(val_emb).any() or np.isnan(test_emb).any():
+        print(f"found NaN in cached embeddings")
+        nan_indices = list(set(np.where(np.isnan(train_emb))[0]))
+        for i in nan_indices:
+            print(f"train embedding NaN at index {i}: text='{text_train[i]}' label={label_train[i]}")
+            # "importance of percentage boy: teri 12 me kitni age thi? girl: 97 boy: baap re! itne me to kisi gareeb k 2no bacche pass ho jate !!" -> NaN
+            # "importance of percentage boy tere 12th me kitne percentage the? girl 97 b baap re itne me to kisi gareeb k 2 bache pass ho jate" -> NaN
+            # https://huggingface.co/Qwen/Qwen3-Embedding-8B/discussions/21
+            # https://github.com/huggingface/sentence-transformers/issues/2886
+        if input("remove cached embeddings? (y/n): ").lower() == "y":
+            os.remove(train_path)
+            os.remove(val_path)
+            os.remove(test_path)
+            print("removed cached embeddings")
+        exit(1)
+
+    train_ds = EmbeddingDataset(text_train, train_emb, label_train)
+    val_ds = EmbeddingDataset(text_val, val_emb, label_val)
+    test_ds = EmbeddingDataset(text_test, test_emb, label_test)
 
     train_loader = DataLoader(train_ds, batch_size=config["batch_size_train"], shuffle=True)
     val_loader = DataLoader(val_ds, batch_size=config["batch_size_train"], shuffle=False)
@@ -264,7 +294,7 @@ def train(config: dict):
         total_correct = 0
         total_samples = 0
 
-        for x, y in train_loader:
+        for x, y, _ in train_loader:
             x = x.to(DEVICE)
             y = y.to(DEVICE)
 
@@ -274,6 +304,9 @@ def train(config: dict):
             loss.backward()
             optimizer.step()
 
+            if loss.item() != loss.item():
+                print("loss is NaN")
+                return
             total_loss += loss.item() * x.size(0)
             preds = logits.argmax(dim=1)
             total_correct += (preds == y).sum().item()
@@ -312,12 +345,21 @@ def train(config: dict):
     all_labels = []
 
     with torch.no_grad():
-        for x, y in test_loader:
+        for x, y, t in test_loader:
             x = x.to(DEVICE)
             logits = model(x)
             preds = logits.argmax(dim=1).cpu().numpy()
             all_preds.append(preds)
             all_labels.append(y.numpy())
+
+        mislabeled_indices = torch.where(y != preds)[0].cpu().numpy()
+        for i in mislabeled_indices[:MAX_MISLABELED_TO_PRINT]:
+            print(
+                f"mislabeled example {i:02d}: "
+                f"true={config['class_names'][y[i]]} | "
+                f"pred={config['class_names'][preds[i]]} | "
+                f"text={t[i]}"
+            )
 
     all_preds = np.concatenate(all_preds)
     all_labels = np.concatenate(all_labels)
@@ -383,7 +425,7 @@ def evaluate(config: dict):
         del emb_model
         torch.cuda.empty_cache()
 
-    test_ds = EmbeddingDataset(eval_emb, labels)
+    test_ds = EmbeddingDataset(texts, eval_emb, labels)
     test_loader = DataLoader(test_ds, batch_size=config["batch_size_eval"], shuffle=False)
 
     model = config["model"]
@@ -397,24 +439,24 @@ def evaluate(config: dict):
     all_labels = []
 
     with torch.no_grad():
-        for x, y in test_loader:
+        for x, y, t in test_loader:
             x = x.to(DEVICE)
             logits = model(x)
             preds = logits.argmax(dim=1).cpu().numpy()
             all_preds.append(preds)
             all_labels.append(y.numpy())
 
-    all_preds = np.concatenate(all_preds)
-    all_labels = np.concatenate(all_labels)
-
-    for i in range(len(all_labels)):
-        if all_labels[i] != all_preds[i]:
+        mislabeled_indices = torch.where(y != preds)[0].cpu().numpy()
+        for i in mislabeled_indices[:MAX_MISLABELED_TO_PRINT]:
             print(
                 f"mislabeled example {i:02d}: "
-                f"true={config['class_names'][all_labels[i]]} | "
-                f"pred={config['class_names'][all_preds[i]]} | "
-                f"text={texts[i]}"
+                f"true={config['class_names'][y[i]]} | "
+                f"pred={config['class_names'][preds[i]]} | "
+                f"text={t[i]}"
             )
+
+    all_preds = np.concatenate(all_preds)
+    all_labels = np.concatenate(all_labels)
 
     test_acc = accuracy_score(all_labels, all_preds)
     print(f"test accuracy: {test_acc * 100:.4f}%")
@@ -443,7 +485,7 @@ class Classifier(nn.Module):
 
 
 spam_config = {
-    "csv_path": "spam.csv",
+    "csv_path": "merged_spam.csv",
     "eval_csv_path": "spam_test.csv",
     "text_col": "v2",
     "label_col": "v1",
@@ -452,8 +494,8 @@ spam_config = {
     "label_map": {"ham": 0, "spam": 1},
     "class_names": ["ham", "spam"],
     "out_prefix": "sms_spam",
-    "encoding": "latin1",
-    "batch_size_emb": 128,
+    "encoding": "utf-8",
+    "batch_size_emb": 32,
     "batch_size_train": 128,
     "batch_size_eval": 128,
     "epochs": 50000,
