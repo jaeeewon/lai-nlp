@@ -503,6 +503,13 @@ def evaluate(config: dict):
     all_preds = np.concatenate(all_preds)
     all_labels = np.concatenate(all_labels)
 
+    df = pd.DataFrame(
+        {
+            "label": [config['class_names'][pred] for pred in all_preds],
+        }
+    )
+    df.to_csv(f"{config['out_prefix']}_predictions.csv", index=False)
+
     test_acc = accuracy_score(all_labels, all_preds)
     print(f"test accuracy: {test_acc * 100:.4f}%")
 
