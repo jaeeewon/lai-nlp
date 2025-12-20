@@ -543,11 +543,11 @@ spam_config = {
     "batch_size_emb": 32,
     "batch_size_train": 128,
     "batch_size_eval": 128,
-    "epochs": 500,
+    "epochs": 10,
     "lr": 1e-5,
     "model": nn.Linear(4096, 2),
     "model_name": "Qwen/Qwen3-Embedding-8B",
-    "format": lambda x: x,  # no formatting
+    "format": lambda x: f"Instruct: Classify the intent of the following message as 'spam' or 'ham'. 'spam' includes phishing, scams, and suspicious social engineering. 'ham' includes personal plans and official service alerts.\nQuery: {x}",
 }
 sentiment_config = {
     "csv_path": "imdb.csv",
